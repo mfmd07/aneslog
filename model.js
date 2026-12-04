@@ -4,10 +4,28 @@ export const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d
 export const clock=()=>new Date().toTimeString().slice(0,5);
 export const id=()=>crypto.randomUUID();
 export const fresh=()=>({schema:1,cases:[],templates:[],operationCatalog:[],hiddenOperations:[],workDraft:null,lists:structuredClone(defaults),settings:{theme:'system',identity:false,lockMinutes:3,hidden:[]},lastBackup:null});
-export function blank(){return {id:id(),date:today(),time:clock(),name:'',patientCode:'',age:'',ageUnit:'yıl',branch:'',doctor:'',hospital:'',room:'',operation:'',asa:'',urgency:'',shift:'',role:'',techniques:[],general:{airway:'',maintenance:'',difficult:false},neuraxial:{},blocks:[],sedation:'',procedures:[],events:[],destination:'',duration:'',weight:'',height:'',favorite:false,draft:false,note:'',learning:'',created:new Date().toISOString(),updated:''}}
+export function blank(){return {id:id(),date:today(),time:clock(),name:'',patientCode:'',age:'',ageUnit:'yıl',branch:'',service:'',doctor:'',hospital:'',room:'',operation:'',asa:'',urgency:'',shift:'',role:'',techniques:[],general:{airway:'',maintenance:'',difficult:false},neuraxial:{},blocks:[],sedation:'',procedures:[],events:[],destination:'',duration:'',weight:'',height:'',favorite:false,draft:false,note:'',learning:'',created:new Date().toISOString(),updated:''}}
 export const block=name=>({id:id(),name,side:'',usg:false,catheter:false,result:'',meds:[{drug:'',concentration:'',volume:''}]});
 export const norm=s=>String(s??'').toLocaleLowerCase('tr').normalize('NFD').replace(/\p{Diacritic}/gu,'').replace(/ı/g,'i');
-export function parseLabel(text,identity=false){const lines=text.split(/\r?\n/).map(x=>x.trim());const find=(re)=>{for(const l of lines){const m=l.match(re);if(m)return m[1].trim()}return ''};const age=text.match(/ya[şs]\s*[:：]?\s*(\d{1,3})\b/i)?.[1]||'';const patientCode=find(/(?:[İIıi]şlem|islem|[İI]slem)\s*(?:no|numaras[ıi])\s*[:：]?\s*(\d{4,20})/i);let branch=find(/^(?:servis|klinik)\s*[:：]?\s*(.+)/i).replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim();return {patientCode,age,branch,doctor:find(/^doktor\s*[:：]?\s*(.+)/i),name:identity?find(/^hasta\s*[:：]?\s*(.+)/i):''}}
+// Label parser: only explicitly allowed fields are returned. Never retain raw text.
+export function parseLabel(text,identity=false){
+ const raw=String(text??'').slice(0,24000).normalize('NFC');
+ const folded=raw.replace(/[İIı]/g,'i').replace(/[Şş]/g,'s').replace(/[Ğğ]/g,'g').replace(/[Üü]/g,'u').replace(/[Öö]/g,'o').replace(/[Çç]/g,'c').toLowerCase();
+ const marker=/(?:^|[\s;])((?:hasta\s*(?:adi(?:\s*soyadi)?|ad\s*soyad)?|ad\s*soyad|servis(?:\s*adi)?|klinik|doktor|islem\s*(?:no(?:su)?|numarasi)|yas|yatis|oda\s*\/\s*yatak|oda|yatak|t\s*\.?\s*c\s*\.?\s*(?:kimlik\s*)?(?:no(?:su)?|numarasi)?|d\s*\.?\s*tarihi|dogum\s*tarihi))\s*[:：]\s*/g;
+ const matches=[...folded.matchAll(marker)], fields={};
+ for(let i=0;i<matches.length;i++){const x=matches[i],k=x[1].trim().replace(/\s+/g,' '),v=raw.slice(x.index+x[0].length,matches[i+1]?.index??raw.length).split(/[\r\n]/)[0].trim();if(v&&!fields[k])fields[k]=v;}
+ const get=re=>Object.entries(fields).find(([k])=>re.test(k))?.[1]||'';
+ const code=get(/^islem/).match(/^\d{4,10}(?!\d)/)?.[0]||'';
+ const ageMatch=get(/^yas$/).match(/^(\d{1,3})(?:\s*(gün|ay|yıl|yaş))?\b/i);
+ const age=ageMatch&&Number(ageMatch[1])<= (ageMatch[2]?.toLowerCase()==='gün'?999:ageMatch[2]?.toLowerCase()==='ay'?999:125)?ageMatch[1]:'';
+ const ageUnit=ageMatch?.[2]?.toLowerCase()==='gün'?'gün':ageMatch?.[2]?.toLowerCase()==='ay'?'ay':'yıl';
+ const service=get(/^(servis|klinik)/).slice(0,150).replace(/\d{11,}/g,'').trim();
+ const branch=service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim();
+ const nameRaw=get(/^(hasta|ad soyad)/).trim();
+ const name=identity&&/^[\p{L} .’'\-]{2,100}$/u.test(nameRaw)?nameRaw:'';
+ return {patientCode:code,age,ageUnit,branch,service,name};
+}
+export function matchLabelBranch(d,service){const k=norm(service);if(!k)return '';const aliases={'ortopedi':'Ortopedi','beyin ve sinir':'Beyin cerrahisi','norosirurji':'Beyin cerrahisi','kadin hastaliklari':'Kadın doğum','kadin dogum':'Kadın doğum','kulak burun bogaz':'KBB','goz hastaliklari':'Göz','kalp ve damar':'Kalp damar cerrahisi','plastik ve rekonstruktif':'Plastik cerrahi'};const found=Object.entries(aliases).find(([x])=>k.includes(x))?.[1];return found?canonicalBranch(d,found):branchNames(d).slice().sort((a,b)=>b.length-a.length).find(x=>k.includes(norm(x)))||''}
 export function mg(m){if(m.concentration===''||m.volume==='')return null;const a=Number(m.concentration),b=Number(m.volume);return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b>=0?Math.round(a*b*10000)/1000:null}
 export function validData(d){if(d?.schema!==1||!Array.isArray(d.cases)||!Array.isArray(d.templates)||!d.lists||!d.settings)throw Error('Desteklenmeyen kayıt yapısı');for(const c of d.cases){if(typeof c.id!=='string'||!Array.isArray(c.techniques)||!Array.isArray(c.blocks)||!Array.isArray(c.procedures)||!Array.isArray(c.events)||typeof c.date!=='string')throw Error('Geçersiz vaka yapısı')}return d}
 
