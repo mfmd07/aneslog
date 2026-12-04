@@ -27,3 +27,5 @@
 .age-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(66px,.85fr);gap:5px}.age-fields>*{min-width:0}.age-fields select{padding-inline:6px}.catalog-item{padding:10px 0;border-bottom:1px solid var(--line)}.catalog-item strong{overflow-wrap:anywhere}.savebar{flex-wrap:wrap}.savebar button:first-child{min-width:100%}
 
 dialog.panel{width:min(92vw,440px);max-height:85vh;overflow:auto;color:var(--ink);background:var(--panel);margin:auto}dialog::backdrop{background:#0009}.privacy-hidden dialog{visibility:hidden}input[type=search]{min-width:0}
+
+.photo-pick{position:relative;display:flex;align-items:center;justify-content:center;min-height:54px;padding:10px 5px;border:1px solid var(--line);border-radius:12px;color:var(--ink);background:var(--soft);font-weight:700;cursor:pointer;text-align:center;overflow:hidden}.photo-pick input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}.photo-pick:focus-within{outline:2px solid var(--accent)}[hidden]{display:none!important}
