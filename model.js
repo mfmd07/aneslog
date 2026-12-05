@@ -7,24 +7,38 @@ export const fresh=()=>({schema:1,cases:[],templates:[],operationCatalog:[],hidd
 export function blank(){return {id:id(),date:today(),time:clock(),name:'',patientCode:'',age:'',ageUnit:'yıl',branch:'',service:'',doctor:'',hospital:'',room:'',operation:'',asa:'',urgency:'',shift:'',role:'',techniques:[],general:{airway:'',maintenance:'',difficult:false},neuraxial:{},blocks:[],sedation:'',procedures:[],events:[],destination:'',duration:'',weight:'',height:'',favorite:false,draft:false,note:'',learning:'',created:new Date().toISOString(),updated:''}}
 export const block=name=>({id:id(),name,side:'',usg:false,catheter:false,result:'',meds:[{drug:'',concentration:'',volume:''}]});
 export const norm=s=>String(s??'').toLocaleLowerCase('tr').normalize('NFD').replace(/\p{Diacritic}/gu,'').replace(/ı/g,'i');
-// Label parser: only explicitly allowed fields are returned. Never retain raw text.
+// Extract only allowlisted fields. OCR often omits the colon or separates it by a newline.
 export function parseLabel(text,identity=false){
- const raw=String(text??'').slice(0,24000).normalize('NFC');
+ const raw=String(text??'').slice(0,24000).normalize('NFC').replace(/\r\n?/g,'\n');
  const folded=raw.replace(/[İIı]/g,'i').replace(/[Şş]/g,'s').replace(/[Ğğ]/g,'g').replace(/[Üü]/g,'u').replace(/[Öö]/g,'o').replace(/[Çç]/g,'c').toLowerCase();
- const marker=/(?:^|[\s;])((?:hasta\s*(?:adi(?:\s*soyadi)?|ad\s*soyad)?|ad\s*soyad|servis(?:\s*adi)?|klinik|doktor|islem\s*(?:no(?:su)?|numarasi)|yas|yatis|oda\s*\/\s*yatak|oda|yatak|t\s*\.?\s*c\s*\.?\s*(?:kimlik\s*)?(?:no(?:su)?|numarasi)?|d\s*\.?\s*tarihi|dogum\s*tarihi))\s*[:：]\s*/g;
- const matches=[...folded.matchAll(marker)], fields={};
- for(let i=0;i<matches.length;i++){const x=matches[i],k=x[1].trim().replace(/\s+/g,' '),v=raw.slice(x.index+x[0].length,matches[i+1]?.index??raw.length).split(/[\r\n]/)[0].trim();if(v&&!fields[k])fields[k]=v;}
- const get=re=>Object.entries(fields).find(([k])=>re.test(k))?.[1]||'';
- const code=get(/^islem/).match(/^\d{4,10}(?!\d)/)?.[0]||'';
- const ageMatch=get(/^yas$/).match(/^(\d{1,3})(?:\s*(gün|ay|yıl|yaş))?\b/i);
- const age=ageMatch&&Number(ageMatch[1])<= (ageMatch[2]?.toLowerCase()==='gün'?999:ageMatch[2]?.toLowerCase()==='ay'?999:125)?ageMatch[1]:'';
- const ageUnit=ageMatch?.[2]?.toLowerCase()==='gün'?'gün':ageMatch?.[2]?.toLowerCase()==='ay'?'ay':'yıl';
- const service=get(/^(servis|klinik)/).slice(0,150).replace(/\d{11,}/g,'').trim();
- const branch=service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim();
- const nameRaw=get(/^(hasta|ad soyad)/).trim();
- const name=identity&&/^[\p{L} .’'\-]{2,100}$/u.test(nameRaw)?nameRaw:'';
- return {patientCode:code,age,ageUnit,branch,service,name};
+ // Allowed labels and explicit boundaries for fields we must never collect.
+ const pattern='hasta(?:[ \\t]*(?:adi(?:[ \\t]*soyadi)?|ad[ \\t]*soyad))?|ad[ \\t]*soyad|serv[il1]s(?:[ \\t]*adi)?|klinik|[i1l][s5][l1i]e[mn][ \\t]*(?:n[o0](?:su)?|numarasi)|ya[s5]|doktor|hekim|yat[i1l]s|oda(?:[ \\t]*[/\\\\][ \\t]*yatak)?|yatak|t[ \\t]*\\.?[ \\t]*c[ \\t]*\\.?[ \\t]*(?:kimlik[ \\t]*)?(?:n[o0](?:su)?|numarasi)?|kimlik(?:[ \\t]*no)?|d[ \\t]*\\.?[ \\t]*tarih[i1l]?|dogum(?:[ \\t]*tarihi)?';
+ const marker=new RegExp('(?:^|[\\n;]|[ \\t]+)([ \\t]*(?:'+pattern+'))(?=[ \\t:：;=|.\\-\\n]|$)[ \\t]*(?:[:：;=|]+[ \\t]*)?','gm');
+ const matches=[...folded.matchAll(marker)].filter(x=>{const k=x[1].trim();const lineStart=x.index===0||folded[x.index]==='\n'||folded[x.index]===';'||/^[ \t]*$/.test(folded.slice(folded.lastIndexOf('\n',x.index-1)+1,x.index));return lineStart||/[:：;=|]/.test(x[0])||/^ya[s5]$/.test(k)||/^(?:t[ \t]*\.?[ \t]*c|kimlik|dogum|d[ \t]*\.?[ \t]*tarih)/.test(k);});
+ const values={patientCode:[],age:[],name:[],service:[]};
+ for(let i=0;i<matches.length;i++){
+   const x=matches[i], k=x[1].trim(), end=x.index+x[0].length;
+   const v=raw.slice(end,matches[i+1]?.index??raw.length).trim().replace(/^[:：;=|.\-]+\s*/,'').split('\n')[0].trim();
+   if(!v)continue;
+   if(/^[i1l][s5][l1i]e[mn]/.test(k)){
+     // Only an explicitly labelled numeric value, never a substring of an 11-digit identity number.
+     const n=v.match(/^([0-9]{4,10})(?![0-9])(?:\s*[.,;])?$/)?.[1];if(n)values.patientCode.push(n);
+   }else if(/^ya[s5]$/.test(k)){
+     const m=v.match(/^(\d{1,3})(?:\s*(gün|ay|yıl|yaş))?(?=\s|$|[.,;])/i);
+     if(m){const u=norm(m[2]);const unit=u==='gun'?'gün':u==='ay'?'ay':'yıl';if(Number(m[1])<=(unit==='yıl'?125:999))values.age.push([m[1],unit].join('|'));}
+   }else if(/^(hasta|ad[ \t]*soyad)/.test(k)){
+     if(identity&&/^[\p{L} .’'\-]{2,100}$/u.test(v)&&v.split(/\s+/).length>=2&&!/\b(?:doktor|hekim|servis|klinik|tarih|barkod)\b/i.test(norm(v)))values.name.push(v);
+   }else if(/^(serv|klinik)/.test(k)){
+     if(k==='klinik'&&/yatis|barkod/.test(norm(v)))continue;
+     if(v.length<=150&&/\p{L}/u.test(v)&&!/\d{11,}|\d{2}[./]\d{2}[./]\d{4}/.test(v)&&!/(?:kimlik|dogum|doktor|hekim|\bt\.?\s*c\.?\s*no)/i.test(norm(v)))values.service.push(v);
+   }
+ }
+ const pick=k=>{const a=values[k];return new Set(a.map(norm)).size===1?a[0]:''};
+ const service=pick('service'), [age='',ageUnit='yıl']=pick('age').split('|');
+ return {patientCode:pick('patientCode'),age,ageUnit,branch:service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim(),service,name:pick('name')};
 }
+// Combine only non-conflicting field candidates from separate OCR passes.
+export function mergeLabels(a,b){const same=(x,y)=>!x?y||'':!y?x:norm(x)===norm(y)?x:'';const age=same(a.age&&`${a.age}|${a.ageUnit}`,b.age&&`${b.age}|${b.ageUnit}`);const [n='',unit='yıl']=age.split('|');const service=same(a.service,b.service);return {patientCode:same(a.patientCode,b.patientCode),name:same(a.name,b.name),age:n,ageUnit:unit,service,branch:service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim()};}
 export function matchLabelBranch(d,service){const k=norm(service);if(!k)return '';const aliases={'ortopedi':'Ortopedi','beyin ve sinir':'Beyin cerrahisi','norosirurji':'Beyin cerrahisi','kadin hastaliklari':'Kadın doğum','kadin dogum':'Kadın doğum','kulak burun bogaz':'KBB','goz hastaliklari':'Göz','kalp ve damar':'Kalp damar cerrahisi','plastik ve rekonstruktif':'Plastik cerrahi'};const found=Object.entries(aliases).find(([x])=>k.includes(x))?.[1];return found?canonicalBranch(d,found):branchNames(d).slice().sort((a,b)=>b.length-a.length).find(x=>k.includes(norm(x)))||''}
 export function mg(m){if(m.concentration===''||m.volume==='')return null;const a=Number(m.concentration),b=Number(m.volume);return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b>=0?Math.round(a*b*10000)/1000:null}
 export function validData(d){if(d?.schema!==1||!Array.isArray(d.cases)||!Array.isArray(d.templates)||!d.lists||!d.settings)throw Error('Desteklenmeyen kayıt yapısı');for(const c of d.cases){if(typeof c.id!=='string'||!Array.isArray(c.techniques)||!Array.isArray(c.blocks)||!Array.isArray(c.procedures)||!Array.isArray(c.events)||typeof c.date!=='string')throw Error('Geçersiz vaka yapısı')}return d}
