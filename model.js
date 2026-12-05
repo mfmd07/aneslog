@@ -49,7 +49,7 @@ export function parseSelectedValue(text,field){
 // Combine only non-conflicting field candidates from separate OCR passes.
 export function mergeLabels(a,b){const same=(x,y)=>!x?y||'':!y?x:norm(x)===norm(y)?x:'';const age=same(a.age&&`${a.age}|${a.ageUnit}`,b.age&&`${b.age}|${b.ageUnit}`);const [n='',unit='yıl']=age.split('|');const service=same(a.service,b.service);return {patientCode:same(a.patientCode,b.patientCode),name:same(a.name,b.name),age:n,ageUnit:unit,service,branch:service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim()};}
 export function matchLabelBranch(d,service){const k=norm(service);if(!k)return '';const aliases={'ortopedi':'Ortopedi','beyin ve sinir':'Beyin cerrahisi','norosirurji':'Beyin cerrahisi','kadin hastaliklari':'Kadın doğum','kadin dogum':'Kadın doğum','kulak burun bogaz':'KBB','goz hastaliklari':'Göz','kalp ve damar':'Kalp damar cerrahisi','plastik ve rekonstruktif':'Plastik cerrahi'};const found=Object.entries(aliases).find(([x])=>k.includes(x))?.[1];return found?canonicalBranch(d,found):branchNames(d).slice().sort((a,b)=>b.length-a.length).find(x=>k.includes(norm(x)))||''}
-export function mg(m){if(m.concentration===''||m.volume==='')return null;const a=Number(m.concentration),b=Number(m.volume);return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b>=0?Math.round(a*b*10000)/1000:null}
+export function mg(m){if(m.concentration===''||m.volume==='')return null;const a=Number(String(m.concentration).replace(',','.')),b=Number(String(m.volume).replace(',','.'));return Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b>=0?Math.round(a*b*10000)/1000:null}
 export function validData(d){if(d?.schema!==1||!Array.isArray(d.cases)||!Array.isArray(d.templates)||!d.lists||!d.settings)throw Error('Desteklenmeyen kayıt yapısı');for(const c of d.cases){if(typeof c.id!=='string'||!Array.isArray(c.techniques)||!Array.isArray(c.blocks)||!Array.isArray(c.procedures)||!Array.isArray(c.events)||typeof c.date!=='string')throw Error('Geçersiz vaka yapısı')}return d}
 
 // Branch-specific operation catalog. Keep schema 1 and all previous records intact.
@@ -133,7 +133,7 @@ export function recordedMeds(meds){
  if(!Array.isArray(meds)||!meds.length)return null;
  const out=[];
  for(const m of meds){
-  const drug=String(m?.drug??'').trim(), concentration=String(m?.concentration??'').trim(),volume=String(m?.volume??'').trim();
+  const drug=String(m?.drug??'').trim(), concentration=String(m?.concentration??'').trim().replace(',','.'),volume=String(m?.volume??'').trim().replace(',','.');
   if(!drug||!concentration||!volume||!Number.isFinite(Number(concentration))||!Number.isFinite(Number(volume))||Number(concentration)<=0||Number(volume)<=0||Number(concentration)>100)return null;
   out.push({drug,concentration,volume});
  }
@@ -145,18 +145,30 @@ export function blockHistory(d,name,excludeId){
  for(const c of d.cases.filter(c=>!c.draft&&c.id!==excludeId&&c.techniques.includes('Rejyonel')).slice().sort((a,b)=>`${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))){
   for(const b of c.blocks.filter(b=>norm(b.name)===norm(name))){
    const meds=recordedMeds(b.meds);if(!meds)continue;
-   const k=medKey(meds);if(seen.has(k))continue;seen.add(k);results.push({meds,date:c.date});if(results.length>=5)return results;
+   const k=medKey(meds);if(seen.has(k))continue;seen.add(k);results.push({meds,date:c.date,mix:b.mix?structuredClone(b.mix):null});if(results.length>=5)return results;
   }
  }
  return results;
 }
-export function blockPresets(d,name){return (Array.isArray(d.blockPresets)?d.blockPresets:[]).filter(p=>norm(p.blockName)===norm(name)&&recordedMeds(p.meds));}
+export function blockPresets(d,name){return (Array.isArray(d.blockPresets)?d.blockPresets:[]).filter(p=>norm(p.blockName)===norm(name)&&(p.mix?mixture({...p.mix,applied:1}).total!==null:recordedMeds(p.meds)));}
 export function blockTotals(blocks){
  const totals=new Map();let incomplete=0;
- for(const b of blocks)for(const m of b.meds||[]){
+ for(const b of blocks){if(b.mix&&!mixture(b.mix).valid){incomplete++;continue;}for(const m of (b.mix?mixture(b.mix).actual:b.meds)||[]){
   const hasAny=[m.drug,m.concentration,m.volume].some(v=>String(v??'').trim());
-  if(!recordedMeds([m])){if(hasAny||b.meds.length===1)incomplete++;continue;}
-  const k=norm(m.drug),old=totals.get(k)||{drug:m.drug.trim(),mg:0};old.mg+=Number(m.concentration)*Number(m.volume)*10;totals.set(k,old);
+  if(!recordedMeds([m])){incomplete++;continue;}
+  const k=norm(activeDrug(m.drug)),old=totals.get(k)||{drug:activeDrug(m.drug),mg:0};old.mg+=Number(String(m.concentration).replace(',','.'))*Number(String(m.volume).replace(',','.'))*10;totals.set(k,old);
+ }
  }
  return {items:[...totals.values()].map(x=>({...x,mg:Math.round(x.mg*1000)/1000})),incomplete};
 }
+
+// Prepared mixture and administered fraction are distinct. No treatment recipe defaults.
+export const localProducts=['Bupivakain','Aritmal (lidokain)','Lidokain','Ropivakain','Prilokain','Levobupivakain','Mepivakain'];
+export function activeDrug(n){const k=norm(n);return /^(aritmal(?: \(lidokain\))?|lidokain)$/.test(k)?'Lidokain':/^(hiperbarik |izobarik )?bupivakain$/.test(k)?'Bupivakain':localProducts.find(x=>norm(x)===k)||String(n??'').trim()}
+export const referenceLimits={Bupivakain:[2,175],Lidokain:[4.5,300],Ropivakain:[3,200],Prilokain:[6,400],Levobupivakain:[2,200],Mepivakain:[5,350]};
+export const stockHint=n=>activeDrug(n)==='Bupivakain'?'0.5':activeDrug(n)==='Lidokain'?'2':'';
+export const newMix=()=>({meds:[{drug:'',concentration:'',volume:''}],saline:'0',applied:''});
+const num=v=>String(v??'').trim()!==''&&Number.isFinite(Number(String(v).replace(',','.')))?Number(String(v).replace(',','.')):null;
+export function mixture(m){const ingredients=recordedMeds(m?.meds),sf=num(m?.saline),a=num(m?.applied);if(!ingredients||sf===null||sf<0)return {valid:false,total:null,actual:[]};const total=ingredients.reduce((s,r)=>s+Number(r.volume),sf);if(!Number.isFinite(total)||total<=0)return {valid:false,total:null,actual:[]};if(a===null||a<=0||a>total)return {valid:false,total,actual:[]};return {valid:true,total,actual:ingredients.map(r=>({drug:r.drug,concentration:r.concentration,volume:Number(r.volume)*a/total}))};}
+export function syncMixture(b){if(b.mix)b.meds=mixture(b.mix).actual;return b;}
+export function doseReferences(blocks,weight,age){const t=blockTotals(blocks),w=num(weight),adult=age!==null&&age>=18,known=t.items.map(x=>{const lim=referenceLimits[activeDrug(x.drug)],max=lim&&adult&&w>0?Math.min(lim[0]*w,lim[1]):null;return {...x,lim,max,fraction:max?x.mg/max:null}});return {...t,items:known,fraction:known.length&&known.every(x=>x.fraction!==null)&&!t.incomplete?known.reduce((s,x)=>s+x.fraction,0):null};}
