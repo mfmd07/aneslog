@@ -9,7 +9,7 @@ export const block=name=>({id:id(),name,side:'',usg:false,catheter:false,result:
 export const norm=s=>String(s??'').toLocaleLowerCase('tr').normalize('NFD').replace(/\p{Diacritic}/gu,'').replace(/ı/g,'i');
 // Extract only allowlisted fields. OCR often omits the colon or separates it by a newline.
 export function parseLabel(text,identity=false){
- const raw=String(text??'').slice(0,24000).normalize('NFC').replace(/\r\n?/g,'\n');
+ const raw=String(text??'').slice(0,24000).normalize('NFC').replace(/\r\n?/g,'\n').replace(/^[ \t]*[—–>©•*|]+[ \t]*/gm,'');
  const folded=raw.replace(/[İIı]/g,'i').replace(/[Şş]/g,'s').replace(/[Ğğ]/g,'g').replace(/[Üü]/g,'u').replace(/[Öö]/g,'o').replace(/[Çç]/g,'c').toLowerCase();
  // Allowed labels and explicit boundaries for fields we must never collect.
  const pattern='hasta(?:[ \\t]*(?:adi(?:[ \\t]*soyadi)?|ad[ \\t]*soyad))?|ad[ \\t]*soyad|serv[il1]s(?:[ \\t]*adi)?|klinik|[i1l][s5][l1i]e[mn][ \\t]*(?:n[o0](?:su)?|numarasi)|ya[s5]|doktor|hekim|yat[i1l]s|oda(?:[ \\t]*[/\\\\][ \\t]*yatak)?|yatak|t[ \\t]*\\.?[ \\t]*c[ \\t]*\\.?[ \\t]*(?:kimlik[ \\t]*)?(?:n[o0](?:su)?|numarasi)?|kimlik(?:[ \\t]*no)?|d[ \\t]*\\.?[ \\t]*tarih[i1l]?|dogum(?:[ \\t]*tarihi)?';
@@ -18,7 +18,7 @@ export function parseLabel(text,identity=false){
  const values={patientCode:[],age:[],name:[],service:[]};
  for(let i=0;i<matches.length;i++){
    const x=matches[i], k=x[1].trim(), end=x.index+x[0].length;
-   const v=raw.slice(end,matches[i+1]?.index??raw.length).trim().replace(/^[:：;=|.\-]+\s*/,'').split('\n')[0].trim();
+   const v=raw.slice(end,matches[i+1]?.index??raw.length).trim().replace(/^[:：;=|.\-]+\s*/,'').split('\n')[0].trim().replace(/^\([^:]{1,3}\s*:\s*/,'');
    if(!v)continue;
    if(/^[i1l][s5][l1i]e[mn]/.test(k)){
      // Only an explicitly labelled numeric value, never a substring of an 11-digit identity number.
@@ -36,6 +36,15 @@ export function parseLabel(text,identity=false){
  const pick=k=>{const a=values[k];return new Set(a.map(norm)).size===1?a[0]:''};
  const service=pick('service'), [age='',ageUnit='yıl']=pick('age').split('|');
  return {patientCode:pick('patientCode'),age,ageUnit,branch:service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim(),service,name:pick('name')};
+}
+// A value-only crop is explicitly selected by the user. Never infer a number from the full label.
+export function parseSelectedValue(text,field){
+ const v=String(text??'').normalize('NFC').trim().replace(/^[ :;|]+|[ :;|]+$/g,'').replace(/\s+/g,' ');
+ if(field==='patientCode')return /^[0-9]{4,10}$/.test(v)?v:'';
+ if(field==='age')return /^\d{1,3}$/.test(v)&&Number(v)<=125?v:'';
+ if(field==='name')return /^[\p{L} .’'\-]{2,100}$/u.test(v)&&v.split(/\s+/).length>=2&&!/\b(?:doktor|hekim|servis|klinik|hasta|barkod|kimlik|tarih)\b/i.test(norm(v))?v:'';
+ if(field==='service')return v.length<=150&&/\p{L}/u.test(v)&&!/\d{11,}|\d{2}[./]\d{2}[./]\d{4}/.test(v)&&!/(?:kimlik|dogum|doktor|hekim|\bt\.?\s*c\.?\s*no)/i.test(norm(v))?v:'';
+ return '';
 }
 // Combine only non-conflicting field candidates from separate OCR passes.
 export function mergeLabels(a,b){const same=(x,y)=>!x?y||'':!y?x:norm(x)===norm(y)?x:'';const age=same(a.age&&`${a.age}|${a.ageUnit}`,b.age&&`${b.age}|${b.ageUnit}`);const [n='',unit='yıl']=age.split('|');const service=same(a.service,b.service);return {patientCode:same(a.patientCode,b.patientCode),name:same(a.name,b.name),age:n,ageUnit:unit,service,branch:service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim()};}
