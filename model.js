@@ -3,7 +3,7 @@ export const defaults={blocks:['Adduktor kanal (ACB)','İPACK','Femoral','Poplit
 export const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 export const clock=()=>new Date().toTimeString().slice(0,5);
 export const id=()=>crypto.randomUUID();
-export const fresh=()=>({schema:1,cases:[],templates:[],operationCatalog:[],hiddenOperations:[],workDraft:null,lists:structuredClone(defaults),settings:{theme:'system',identity:false,lockMinutes:3,hidden:[]},lastBackup:null});
+export const fresh=()=>({schema:1,cases:[],templates:[],operationCatalog:[],hiddenOperations:[],workDraft:null,lists:structuredClone(defaults),settings:{theme:'system',identity:false,lockMinutes:3,hidden:[],quickDefault:false},lastBackup:null});
 export function blank(){return {id:id(),date:today(),time:clock(),name:'',patientCode:'',age:'',ageUnit:'yıl',branch:'',service:'',doctor:'',hospital:'',room:'',operation:'',asa:'',urgency:'',shift:'',role:'',techniques:[],general:{airway:'',maintenance:'',difficult:false},neuraxial:{},blocks:[],sedation:'',procedures:[],events:[],destination:'',duration:'',weight:'',height:'',favorite:false,draft:false,note:'',learning:'',created:new Date().toISOString(),updated:''}}
 export const block=name=>({id:id(),name,side:'',usg:false,catheter:false,result:'',meds:[{drug:'',concentration:'',volume:''}]});
 export const norm=s=>String(s??'').toLocaleLowerCase('tr').normalize('NFD').replace(/\p{Diacritic}/gu,'').replace(/ı/g,'i');
@@ -150,7 +150,7 @@ export function blockHistory(d,name,excludeId){
  }
  return results;
 }
-export function blockPresets(d,name){return (Array.isArray(d.blockPresets)?d.blockPresets:[]).filter(p=>norm(p.blockName)===norm(name)&&(p.mix?mixture({...p.mix,applied:1}).total!==null:recordedMeds(p.meds)));}
+export function blockPresets(d,name){return (Array.isArray(d.blockPresets)?d.blockPresets:[]).filter(p=>norm(p.blockName)===norm(name)&&(p.mix?mixture({...mixPreparation(p.mix),applied:1}).total!==null:recordedMeds(p.meds)));}
 export function blockTotals(blocks){
  const totals=new Map();let incomplete=0;
  for(const b of blocks){if(b.mix&&!mixture(b.mix).valid){incomplete++;continue;}for(const m of (b.mix?mixture(b.mix).actual:b.meds)||[]){
@@ -169,6 +169,20 @@ export const referenceLimits={Bupivakain:[2,175],Lidokain:[4.5,300],Ropivakain:[
 export const stockHint=n=>activeDrug(n)==='Bupivakain'?'0.5':activeDrug(n)==='Lidokain'?'2':'';
 export const newMix=()=>({meds:[{drug:'',concentration:'',volume:''}],saline:'0',applied:''});
 const num=v=>String(v??'').trim()!==''&&Number.isFinite(Number(String(v).replace(',','.')))?Number(String(v).replace(',','.')):null;
-export function mixture(m){const ingredients=recordedMeds(m?.meds),sf=num(m?.saline),a=num(m?.applied);if(!ingredients||sf===null||sf<0)return {valid:false,total:null,actual:[]};const total=ingredients.reduce((s,r)=>s+Number(r.volume),sf);if(!Number.isFinite(total)||total<=0)return {valid:false,total:null,actual:[]};if(a===null||a<=0||a>total)return {valid:false,total,actual:[]};return {valid:true,total,actual:ingredients.map(r=>({drug:r.drug,concentration:r.concentration,volume:Number(r.volume)*a/total}))};}
+// Legacy applied is always the total across sides. Never double historical doses.
+export function mixPreparation(m){return {meds:structuredClone(m.meds),saline:m.saline,applied:''};}
+export function splitMix(m){return {...mixPreparation(m),allocation:'split',batch:'shared',right:'',left:''};}
+export function mixHasData(m){return !!m&&(m.meds?.some(x=>[x.drug,x.concentration,x.volume].some(v=>String(v??'').trim()))||Number(m.saline)!==0||[m.applied,m.right,m.left].some(v=>String(v??'').trim()));}
+export function mixture(m){
+ const ingredients=recordedMeds(m?.meds),sf=num(m?.saline),split=m?.allocation==='split',separate=split&&m.batch==='separate';
+ const fail=(total=null,recipeTotal=null,appliedTotal=null,reason='ingredients')=>({valid:false,total,recipeTotal,appliedTotal,actual:[],reason});
+ if(!ingredients||sf===null||sf<0)return fail();
+ const recipeTotal=ingredients.reduce((s,r)=>s+Number(r.volume),sf),total=recipeTotal*(separate?2:1);
+ if(!Number.isFinite(total)||total<=0)return fail();
+ let a=num(m?.applied);
+ if(split){const right=num(m.right),left=num(m.left);if(right===null||left===null||right<=0||left<=0)return fail(total,recipeTotal,null,'sides');a=right+left;if(separate&&(right>recipeTotal||left>recipeTotal))return fail(total,recipeTotal,a,'per-side');}
+ if(a===null||a<=0||a>total)return fail(total,recipeTotal,a,'volume');
+ return {valid:true,total,recipeTotal,appliedTotal:a,actual:ingredients.map(r=>({drug:r.drug,concentration:r.concentration,volume:Number(r.volume)*a/recipeTotal}))};
+}
 export function syncMixture(b){if(b.mix)b.meds=mixture(b.mix).actual;return b;}
 export function doseReferences(blocks,weight,age){const t=blockTotals(blocks),w=num(weight),adult=age!==null&&age>=18,known=t.items.map(x=>{const lim=referenceLimits[activeDrug(x.drug)],max=lim&&adult&&w>0?Math.min(lim[0]*w,lim[1]):null;return {...x,lim,max,fraction:max?x.mg/max:null}});return {...t,items:known,fraction:known.length&&known.every(x=>x.fraction!==null)&&!t.incomplete?known.reduce((s,x)=>s+x.fraction,0):null};}
