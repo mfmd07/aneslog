@@ -127,3 +127,36 @@ export function cropReadout(reads,field){
  const value=candidates.length===1&&candidates[0].votes>=2?candidates[0].value:'';
  return {value,candidates};
 }
+
+// Clinical log helpers: no suggested treatment or automatic dose transfer.
+export function recordedMeds(meds){
+ if(!Array.isArray(meds)||!meds.length)return null;
+ const out=[];
+ for(const m of meds){
+  const drug=String(m?.drug??'').trim(), concentration=String(m?.concentration??'').trim(),volume=String(m?.volume??'').trim();
+  if(!drug||!concentration||!volume||!Number.isFinite(Number(concentration))||!Number.isFinite(Number(volume))||Number(concentration)<=0||Number(volume)<=0||Number(concentration)>100)return null;
+  out.push({drug,concentration,volume});
+ }
+ return out;
+}
+export function medKey(meds){return JSON.stringify(meds.map(m=>[norm(m.drug),Number(m.concentration),Number(m.volume)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));}
+export function blockHistory(d,name,excludeId){
+ const results=[],seen=new Set();
+ for(const c of d.cases.filter(c=>!c.draft&&c.id!==excludeId&&c.techniques.includes('Rejyonel')).slice().sort((a,b)=>`${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))){
+  for(const b of c.blocks.filter(b=>norm(b.name)===norm(name))){
+   const meds=recordedMeds(b.meds);if(!meds)continue;
+   const k=medKey(meds);if(seen.has(k))continue;seen.add(k);results.push({meds,date:c.date});if(results.length>=5)return results;
+  }
+ }
+ return results;
+}
+export function blockPresets(d,name){return (Array.isArray(d.blockPresets)?d.blockPresets:[]).filter(p=>norm(p.blockName)===norm(name)&&recordedMeds(p.meds));}
+export function blockTotals(blocks){
+ const totals=new Map();let incomplete=0;
+ for(const b of blocks)for(const m of b.meds||[]){
+  const hasAny=[m.drug,m.concentration,m.volume].some(v=>String(v??'').trim());
+  if(!recordedMeds([m])){if(hasAny||b.meds.length===1)incomplete++;continue;}
+  const k=norm(m.drug),old=totals.get(k)||{drug:m.drug.trim(),mg:0};old.mg+=Number(m.concentration)*Number(m.volume)*10;totals.set(k,old);
+ }
+ return {items:[...totals.values()].map(x=>({...x,mg:Math.round(x.mg*1000)/1000})),incomplete};
+}
