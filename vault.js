@@ -4,14 +4,15 @@ const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 export const random=n=>crypto.getRandomValues(new Uint8Array(n));
 export async function derive(pass,salt){const base=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
 export async function seal(data,key,salt){const iv=random(12);const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('AnesLog:v1')},key,enc.encode(JSON.stringify(data)));return {format:'AnesLog-encrypted',version:1,kdf:'PBKDF2-SHA256',iterations:600000,salt:b64(salt),iv:b64(iv),ciphertext:b64(new Uint8Array(ct))}}
-export async function unsealWithKey(pack,key){if(pack?.format!=='AnesLog-encrypted'||pack.version!==1||pack.iterations!==600000)throw Error('Geçersiz yedek');const salt=un64(pack.salt);if(salt.length!==16||un64(pack.iv).length!==12)throw Error('Geçersiz yedek');const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(pack.iv),additionalData:enc.encode('AnesLog:v1')},key,un64(pack.ciphertext));return {data:JSON.parse(dec.decode(raw)),key,salt}}
+export function validatePack(pack){if(pack?.format!=='AnesLog-encrypted'||pack.version!==1||pack.kdf!=='PBKDF2-SHA256'||pack.iterations!==600000)throw Error('Geçersiz yedek');for(const [k,len] of [['salt',24],['iv',16]])if(typeof pack[k]!=='string'||pack[k].length!==len||!/^[A-Za-z0-9+/]+={0,2}$/.test(pack[k]))throw Error('Geçersiz yedek');if(typeof pack.ciphertext!=='string'||pack.ciphertext.length<24||pack.ciphertext.length>70*1024*1024||! /^[A-Za-z0-9+/]+={0,2}$/.test(pack.ciphertext))throw Error('Geçersiz yedek');if(un64(pack.salt).length!==16||un64(pack.iv).length!==12)throw Error('Geçersiz yedek');return pack}
+export async function unsealWithKey(pack,key){validatePack(pack);const salt=un64(pack.salt);if(salt.length!==16||un64(pack.iv).length!==12)throw Error('Geçersiz yedek');const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(pack.iv),additionalData:enc.encode('AnesLog:v1')},key,un64(pack.ciphertext));return {data:JSON.parse(dec.decode(raw)),key,salt}}
 let db;
 async function open(){if(db)return db;db=await new Promise((res,rej)=>{const r=indexedDB.open('aneslog-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('vault');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});return db}
 export async function load(){const d=await open();return new Promise((res,rej)=>{const r=d.transaction('vault').objectStore('vault').get('main');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 export async function store(p,clearBio=false){const d=await open();return new Promise((res,rej)=>{const t=d.transaction('vault','readwrite');t.objectStore('vault').put(p,'main');if(clearBio)t.objectStore('vault').delete('biometric-v1');t.oncomplete=res;t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})}
 
 export async function unseal(pack,pass){
- if(pack?.format!=='AnesLog-encrypted'||pack.version!==1||pack.iterations!==600000)throw Error('Geçersiz yedek');
+ validatePack(pack);
  const salt=un64(pack.salt);return unsealWithKey(pack,await derive(pass,salt));
 }
 // Separate, local credential record; never included in the password-encrypted backup.
