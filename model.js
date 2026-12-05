@@ -112,3 +112,18 @@ export function labelRegions(tsv){
  return out;
 }
 export function agreedOCR(a,b,field){const x=parseSelectedValue(a,field),y=parseSelectedValue(b,field);return x&&y&&norm(x)===norm(y)?x:'';}
+
+// Keep independent readouts as suggestions; do not repair, truncate or invent digits.
+export function cropReadout(reads,field){
+ const candidates=[];
+ for(const raw of reads){
+  const value=parseSelectedValue(raw,field);
+  if(!value)continue;
+  const match=candidates.find(c=>norm(c.value)===norm(value));
+  if(match)match.votes++;else candidates.push({value,votes:1});
+ }
+ candidates.sort((a,b)=>b.votes-a.votes);
+ // A single candidate or conflicting candidates require explicit user selection.
+ const value=candidates.length===1&&candidates[0].votes>=2?candidates[0].value:'';
+ return {value,candidates};
+}
