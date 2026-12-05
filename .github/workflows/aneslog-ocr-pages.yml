@@ -1,0 +1,54 @@
+name: AnesLog Pages with local OCR
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: aneslog-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Prepare static application and pinned OCR files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _site/ocr /tmp/aneslog-ocr
+          cp index.html app.js model.js vault.js style.css sw.js manifest.webmanifest icon-192.png icon-512.png _site/
+          touch _site/.nojekyll
+          SITE="$PWD/_site/ocr"
+          cd /tmp/aneslog-ocr
+          npm pack --ignore-scripts tesseract.js@5.1.1
+          npm pack --ignore-scripts tesseract.js-core@5.1.1
+          npm pack --ignore-scripts @tesseract.js-data/tur@1.0.0
+          mkdir api core lang
+          tar -xzf tesseract.js-5.1.1.tgz -C api
+          tar -xzf tesseract.js-core-5.1.1.tgz -C core
+          tar -xzf tesseract.js-data-tur-1.0.0.tgz -C lang
+          cp api/package/dist/tesseract.min.js api/package/dist/worker.min.js "$SITE/"
+          cp core/package/tesseract-core-lstm.wasm.js core/package/tesseract-core-lstm.wasm "$SITE/"
+          cp lang/package/4.0.0_best_int/tur.traineddata.gz "$SITE/"
+          for part in api core lang; do
+            find "$part/package" -maxdepth 1 -iname 'license*' -type f -exec cp {} "$SITE/$part-LICENSE.txt" \;
+          done
+          test -s "$SITE/tur.traineddata.gz"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
