@@ -186,3 +186,74 @@ export function mixture(m){
 }
 export function syncMixture(b){if(b.mix)b.meds=mixture(b.mix).actual;return b;}
 export function doseReferences(blocks,weight,age){const t=blockTotals(blocks),w=num(weight),adult=age!==null&&age>=18,known=t.items.map(x=>{const lim=referenceLimits[activeDrug(x.drug)],max=lim&&adult&&w>0?Math.min(lim[0]*w,lim[1]):null;return {...x,lim,max,fraction:max?x.mg/max:null}});return {...t,items:known,fraction:known.length&&known.every(x=>x.fraction!==null)&&!t.incomplete?known.reduce((s,x)=>s+x.fraction,0):null};}
+
+// v1.5: local, aggregate-only clinical portfolio. No case-level identity fields.
+const reportDictionary={
+ techniques:[['Genel','General anesthesia'],['Spinal','Spinal anesthesia'],['Epidural','Epidural anesthesia'],['KSE','Combined spinal–epidural'],['Rejyonel','Regional anesthesia'],['Sedasyon','Sedation']],
+ blocks:[['Adduktor kanal (ACB)','Adductor canal block (ACB)'],['İPACK','IPACK'],['Femoral','Femoral nerve block'],['Popliteal','Popliteal block'],['İnterskalen','Interscalene block'],['Supraklaviküler','Supraclavicular block'],['İnfraklaviküler','Infraclavicular block'],['Aksiller','Axillary block'],['TAP','TAP block'],['ESP','Erector spinae plane block'],['PECS','PECS block'],['PENG','PENG block'],['Fasya iliaka','Fascia iliaca block'],['Quadratus lumborum','Quadratus lumborum block'],['Serratus anterior','Serratus anterior plane block']],
+ branches:[['Ortopedi','Orthopedics'],['Genel cerrahi','General surgery'],['Beyin cerrahisi','Neurosurgery'],['Kadın doğum','Obstetrics and gynecology'],['Üroloji','Urology'],['KBB','ENT'],['Göz','Ophthalmology'],['Çocuk cerrahisi','Pediatric surgery'],['Plastik cerrahi','Plastic surgery'],['Göğüs cerrahisi','Thoracic surgery'],['Kalp damar cerrahisi','Cardiovascular surgery'],['Gastroenteroloji','Gastroenterology'],['Girişimsel radyoloji','Interventional radiology']],
+ procedures:[['Arter kateteri','Arterial catheter'],['SVK','Central venous catheter'],['Videolaringoskopi','Videolaryngoscopy'],['Fiberoptik entübasyon','Fiberoptic intubation'],['Periferik blok kateteri','Peripheral nerve catheter'],['Epidural kateter','Epidural catheter']],
+ events:[['Hipotansiyon','Hypotension'],['Zor entübasyon','Difficult intubation'],['Yetersiz blok','Inadequate block'],['Genel anesteziye geçiş','Conversion to general anesthesia'],['Desatürasyon','Desaturation'],['PONV','PONV'],['Alerjik reaksiyon','Allergic reaction']],
+ asa:['I','II','III','IV','V','VI'].map(x=>[x,x]), urgency:[['Elektif','Elective'],['Acil','Emergency']], shift:[['Mesai','Regular hours'],['Nöbet','On-call']], destination:[['PACU','PACU'],['Servis','Ward'],['YBÜ','ICU'],['Diğer','Other destination']],
+ airway:[['ETT','Endotracheal tube'],['LMA','Supraglottic airway (LMA)'],['Maske','Face mask'],['Trakeostomi','Tracheostomy'],['Diğer','Other airway']],
+ age:[['0–17','0–17'],['18–64','18–64'],['65+','65+']]
+};
+export function portfolioRange(mode,now=today()){
+ const y=Number(now.slice(0,4)),m=Number(now.slice(5,7));
+ if(mode==='month')return {from:now.slice(0,7)+'-01',to:now};
+ if(mode==='year')return {from:`${y}-01-01`,to:now};
+ if(mode==='12months'){const d=new Date(y,m-12,1);return {from:`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-01`,to:now};}
+ return {from:'',to:''};
+}
+const reportDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
+export function portfolio(cases,{from='',to='',lang='tr',safe=false}={}){
+ const en=lang==='en',t=(tr,eng)=>en?eng:tr;
+ const invalid=(from&&!reportDate(from))||(to&&!reportDate(to))||(from&&to&&from>to);
+ const cs=invalid?[]:cases.filter(c=>!c.draft&&reportDate(c.date)&&(!from||c.date>=from)&&(!to||c.date<=to));
+ const dictLabel=(kind,value)=>{const v=String(value??'').trim();if(!v)return t('Belirtilmemiş','Not recorded');const pair=reportDictionary[kind]?.find(([x])=>norm(x)===norm(v));return pair?pair[en?1:0]:safe?t('Diğer (özel kayıt)','Other (custom)'):v};
+ const group=(kind,values)=>{const map=new Map();for(const v of values){const n=dictLabel(kind,v);map.set(n,(map.get(n)||0)+1)}return [...map].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],lang))};
+ const multi=(kind,fn)=>group(kind,cs.flatMap(c=>{const raw=fn(c);if(!safe)return [...new Set(raw)];const names=new Map();for(const x of raw)names.set(dictLabel(kind,x),x);return [...names.values()]}));
+ const blocks=cs.flatMap(c=>c.blocks||[]),months=new Map();for(const c of cs){const m=c.date.slice(0,7);months.set(m,(months.get(m)||0)+1)}
+ // A bilateral block entry is one documented block record but two documented sides.
+ const age=c=>{const a=ageYears(c);return a===null||a>125?'':a<18?'0–17':a<65?'18–64':'65+'};
+ const sections=[
+ ['techniques',t('Anestezi yöntemleri','Anesthesia techniques'),multi('techniques',c=>c.techniques||[]),t('Vaka sayısı; bir vakada birden fazla yöntem olabilir.','Case counts; multiple techniques per case are possible.')],
+ ['blocks',t('Periferik bloklar','Peripheral blocks'),group('blocks',blocks.map(b=>b.name)),t('Blok kaydı sayısı; bilateral kayıt bir blok kaydıdır.','Block entries; a bilateral entry counts as one block entry.')],
+ ['branches',t('Cerrahi branşlar','Surgical specialties'),group('branches',cs.map(c=>c.branch))],
+ ['asa',t('ASA sınıflaması','ASA physical status'),group('asa',cs.map(c=>c.asa))],
+ ['age',t('Yaş grupları','Age groups (years)'),group('age',cs.map(age))],
+ ['urgency',t('Aciliyet','Urgency'),group('urgency',cs.map(c=>c.urgency))],
+ ['shift',t('Çalışma türü','Work setting'),group('shift',cs.map(c=>c.shift))],
+ ['airway',t('Genel anestezide havayolu','Airway in general anesthesia'),group('airway',cs.filter(c=>c.techniques?.includes('Genel')).map(c=>c.general?.airway))],
+ ['procedures',t('Ek girişimler','Additional procedures'),multi('procedures',c=>c.procedures||[]),t('Girişim etiketli vaka sayısı.','Number of cases tagged with each procedure.')],
+ ['events',t('Kayıtlı olaylar','Recorded events'),multi('events',c=>c.events||[]),t('Etiket sayısı; olay görülme sıklığı veya komplikasyon oranı değildir.','Tagged cases; not an incidence or complication rate.')],
+ ['destination',t('Postoperatif takip','Postoperative destination'),group('destination',cs.map(c=>c.destination))],
+ ['months',t('Aylık vaka sayısı','Monthly case volume'),[...months].sort((a,b)=>a[0].localeCompare(b[0]))]
+ ];
+ const dates=cs.map(c=>c.date).sort();return {invalid:!!invalid,from,to,first:dates[0]||'',last:dates.at(-1)||'',total:cs.length,blocks:blocks.length,bilateral:blocks.filter(b=>b.side==='Bilateral').length,documentedSides:blocks.reduce((n,b)=>n+(b.side==='Bilateral'?2:['Sağ','Sol'].includes(b.side)?1:0),0),unspecifiedSides:blocks.filter(b=>!['Bilateral','Sağ','Sol'].includes(b.side)).length,pediatric:cs.filter(c=>age(c)==='0–17').length,emergency:cs.filter(c=>norm(c.urgency)==='acil').length,days:new Set(cs.map(c=>c.date)).size,sections};
+}
+export function portfolioRows(p,lang='tr'){
+ const en=lang==='en',t=(a,b)=>en?b:a;return [
+ [t('Anestezi klinik deneyim raporu','Anesthesia clinical experience report')],
+ [t('Başlangıç','Period start'),p.from||t('Sınırsız','Unbounded')],[t('Bitiş','Period end'),p.to||t('Sınırsız','Unbounded')],
+ [t('Tamamlanmış vaka','Completed cases'),p.total],[t('Vaka kaydı olan gün','Days with cases'),p.days],[t('Blok kaydı','Block entries'),p.blocks],[t('Bilateral blok kaydı','Bilateral block entries'),p.bilateral],[t('Tarafı kayıtlı uygulama sayısı','Documented block sides'),p.documentedSides],[t('Tarafı belirsiz blok kaydı','Block entries without side'),p.unspecifiedSides],[t('Pediatrik vaka','Pediatric cases'),p.pediatric],[t('Acil vaka','Emergency cases'),p.emergency],
+ [t('Not','Note'),t('Kişisel beyana dayalı; resmi onay değildir. Taslaklar hariçtir. Özel etiketler diğer kategorisinde birleştirilir.','Self-reported; not official certification. Drafts excluded. Custom labels grouped as Other.')],
+ [t('Gizlilik','Privacy'),t('Yalnızca toplu sayılar; nadir kategorilerde yeniden tanımlama riski olabilir. Dosya şifresizdir.','Aggregates only; rare categories may permit re-identification. File is not encrypted.')]];
+}
+// Minimal standards-based XLSX (uncompressed ZIP; UTF-8 inline strings, numeric cells, no formulas).
+export function portfolioXlsx(p,lang='tr'){
+ const en=lang==='en',t=(a,b)=>en?b:a,enc=new TextEncoder(),xml=s=>String(s??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+ const head='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships',pkg='http://schemas.openxmlformats.org/package/2006/relationships';
+ const sheet=(rows,widths)=>head+`<worksheet xmlns="${ns}"><cols>${widths.map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.map((row,i)=>`<row r="${i+1}"${i>10&&rows[0].length===1?' ht="38" customHeight="1"':''}>${row.map((v,j)=>{const r=String.fromCharCode(65+j)+(i+1),s=i===0?' s="1"':i>10&&rows[0].length===1?' s="2"':'';return typeof v==='number'&&Number.isFinite(v)?`<c r="${r}"${s}><v>${v}</v></c>`:`<c r="${r}" t="inlineStr"${s}><is><t xml:space="preserve">${xml(v)}</t></is></c>`}).join('')}</row>`).join('')}</sheetData></worksheet>`;
+ const files={
+ '[Content_Types].xml':head+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+[1,2].map(i=>`<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>',
+ '_rels/.rels':head+`<Relationships xmlns="${pkg}"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+ 'xl/workbook.xml':head+`<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="${t('Özet','Summary')}" sheetId="1" r:id="rId1"/><sheet name="${t('Dağılımlar','Breakdowns')}" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+ 'xl/_rels/workbook.xml.rels':head+`<Relationships xmlns="${pkg}"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="${rel}/styles" Target="styles.xml"/></Relationships>`,
+ 'xl/styles.xml':head+`<styleSheet xmlns="${ns}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF143B46"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
+ 'xl/worksheets/sheet1.xml':sheet(portfolioRows(p,lang),[39,95]),
+ 'xl/worksheets/sheet2.xml':sheet([[t('Kategori','Category'),t('Kayıt türü','Item'),t('Sayı','Count')],...p.sections.flatMap(([,title,items])=>items.map(([name,n])=>[title,name,n]))],[35,45,14])};
+ const crc=b=>{let c=0xffffffff;for(const x of b){c^=x;for(let j=0;j<8;j++)c=(c>>>1)^((c&1)?0xedb88320:0)}return(c^0xffffffff)>>>0};
+ const chunks=[],central=[];let offset=0,centralSize=0;for(const [name,contents] of Object.entries(files)){const n=enc.encode(name),b=enc.encode(contents),sum=crc(b),l=new Uint8Array(30+n.length),v=new DataView(l.buffer);v.setUint32(0,0x04034b50,true);v.setUint16(4,20,true);v.setUint16(6,0x800,true);v.setUint16(12,33,true);v.setUint32(14,sum,true);v.setUint32(18,b.length,true);v.setUint32(22,b.length,true);v.setUint16(26,n.length,true);l.set(n,30);chunks.push(l,b);const h=new Uint8Array(46+n.length),w=new DataView(h.buffer);w.setUint32(0,0x02014b50,true);w.setUint16(4,20,true);w.setUint16(6,20,true);w.setUint16(8,0x800,true);w.setUint16(14,33,true);w.setUint32(16,sum,true);w.setUint32(20,b.length,true);w.setUint32(24,b.length,true);w.setUint16(28,n.length,true);w.setUint32(42,offset,true);h.set(n,46);central.push(h);centralSize+=h.length;offset+=l.length+b.length;}
+ const end=new Uint8Array(22),e=new DataView(end.buffer);e.setUint32(0,0x06054b50,true);e.setUint16(8,central.length,true);e.setUint16(10,central.length,true);e.setUint32(12,centralSize,true);e.setUint32(16,offset,true);const out=new Uint8Array(offset+centralSize+22);let pos=0;for(const part of [...chunks,...central,end]){out.set(part,pos);pos+=part.length}return out;
+}
