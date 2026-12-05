@@ -22,7 +22,7 @@ export function parseLabel(text,identity=false){
    if(!v)continue;
    if(/^[i1l][s5][l1i]e[mn]/.test(k)){
      // Only an explicitly labelled numeric value, never a substring of an 11-digit identity number.
-     const n=v.match(/^([0-9]{4,10})(?![0-9])(?:\s*[.,;])?$/)?.[1];if(n)values.patientCode.push(n);
+     const n=v.match(/^([0-9]{8})(?![0-9])(?:\s*[.,;])?$/)?.[1];if(n)values.patientCode.push(n);
    }else if(/^ya[s5]$/.test(k)){
      const m=v.match(/^(\d{1,3})(?:\s*(gün|ay|yıl|yaş))?(?=\s|$|[.,;])/i);
      if(m){const u=norm(m[2]);const unit=u==='gun'?'gün':u==='ay'?'ay':'yıl';if(Number(m[1])<=(unit==='yıl'?125:999))values.age.push([m[1],unit].join('|'));}
@@ -40,7 +40,7 @@ export function parseLabel(text,identity=false){
 // A value-only crop is explicitly selected by the user. Never infer a number from the full label.
 export function parseSelectedValue(text,field){
  const v=String(text??'').normalize('NFC').trim().replace(/^[ :;|]+|[ :;|]+$/g,'').replace(/\s+/g,' ');
- if(field==='patientCode')return /^[0-9]{4,10}$/.test(v)?v:'';
+ if(field==='patientCode'){const n=v.replace(/^[:;|., ]+|[:;|., ]+$/g,'');return /^[0-9]{8}$/.test(n)?n:'';}
  if(field==='age')return /^\d{1,3}$/.test(v)&&Number(v)<=125?v:'';
  if(field==='name')return /^[\p{L} .’'\-]{2,100}$/u.test(v)&&v.split(/\s+/).length>=2&&!/\b(?:doktor|hekim|servis|klinik|hasta|barkod|kimlik|tarih)\b/i.test(norm(v))?v:'';
  if(field==='service')return v.length<=150&&/\p{L}/u.test(v)&&!/\d{11,}|\d{2}[./]\d{2}[./]\d{4}/.test(v)&&!/(?:kimlik|dogum|doktor|hekim|\bt\.?\s*c\.?\s*no)/i.test(norm(v))?v:'';
@@ -79,3 +79,36 @@ export function ageYears(c){if(c.age===''||c.age==null)return null;const n=Numbe
 export function validAge(c){if(c.age===''||c.age==null)return true;const n=ageYears(c);return n!==null&&n<=125&&((!c.ageUnit||c.ageUnit==='yıl')||(['ay','gün'].includes(c.ageUnit)&&Number.isInteger(Number(c.age))))}
 export function ageLabel(c){return ageYears(c)===null?'':`${c.age} ${c.ageUnit==='gün'?'günlük':c.ageUnit==='ay'?'aylık':'yaş'}`}
 export function migrateCatalog(d){d.operationCatalog??=[];d.hiddenOperations??=[];d.workDraft??=null;const names=new Map(branchNames(d).map(b=>[norm(b),b]));const key=(b,o)=>JSON.stringify([norm(b),norm(o)]);const seen=new Set(d.operationCatalog.map(x=>key(x.branch,x.operation)));for(const c of d.cases){if(!c.branch?.trim()||!c.operation?.trim())continue;const k=key(c.branch,c.operation);if(!seen.has(k)){d.operationCatalog.push({branch:names.get(norm(c.branch))||c.branch,operation:c.operation.trim()});seen.add(k)}}return d}
+
+// OCR-only helpers for the hospital label layout. No patient identifiers are logged.
+export function labelRows(tsv){
+ const groups=new Map();
+ for(const line of String(tsv||'').split(/\r?\n/)){
+  const a=line.split('\t');if(a[0]!=='5'||a.length<12)continue;
+  const [x,y,w,h]=a.slice(6,10).map(Number),t=a.slice(11).join('\t').trim();
+  if(!t||![x,y,w,h].every(Number.isFinite)||w<=0||h<=0)continue;
+  const k=a.slice(1,5).join('/');if(!groups.has(k))groups.set(k,[]);groups.get(k).push({x,y,w,h,t});
+ }
+ // Some sparse OCR passes place adjacent words in different line groups. Merge by vertical overlap.
+ const rows=[];for(const g of [...groups.values()].sort((a,b)=>a[0].y-b[0].y)){
+  const center=g.reduce((n,v)=>n+v.y+v.h/2,0)/g.length;
+  const target=rows.find(r=>Math.abs(r.center-center)<Math.min(r.height,Math.max(...g.map(v=>v.h)))*.4);
+  if(target)target.words.push(...g);else rows.push({center,height:Math.max(...g.map(v=>v.h)),words:g.slice()});
+ }
+ return rows.map(r=>{const words=r.words.sort((a,b)=>a.x-b.x);return {...r,words,text:words.map(v=>v.t).join(' ')};}).sort((a,b)=>a.center-b.center);
+}
+export function labelRegions(tsv){
+ const rows=labelRows(tsv), out={};const n=r=>norm(r.text);
+ const forbidden=r=>/\b(?:t\s*\.?\s*c\s*\.?\s*(?:no|kimlik)|kimlik|dogum|d\.?\s*tarih|oda|yatak)\b/.test(n(r))||/\d{11,}/.test(r.text);
+ const doctor=rows.findIndex(r=>/\b(?:doktor|poktor|dokior|hekim)\b/.test(n(r)));
+ const admission=rows.findIndex((r,i)=>i>doctor&&(/\b(?:yat[i1l]s|yas|yam)\b/.test(n(r))||/\d{2}[./]\d{2}[./]\d{4}/.test(r.text))&&!forbidden(r));
+ const exact=rows.filter(r=>!forbidden(r)&&/\b[i1l][s5][l1i]e[mn]\s*(?:n[o0]|numarasi)\b/.test(n(r)));
+ let codeRows=exact;
+ if(!codeRows.length&&doctor>=0&&admission>doctor+1&&admission-doctor<=3)codeRows=rows.slice(doctor+1,admission).filter(r=>!forbidden(r));
+ const candidates=codeRows.flatMap(r=>r.words.filter(w=>/^[:;|.,]*[0-9]{8}[:;|.,]*$/.test(w.t)));
+ if(candidates.length===1)out.patientCode=candidates[0];
+ const serviceRows=rows.filter(r=>!forbidden(r)&&/^.{0,8}\bserv[il1]s\b/.test(n(r)));
+ if(serviceRows.length===1){const r=serviceRows[0];const i=r.words.findIndex(w=>/^serv[il1]s[:;]?$/i.test(norm(w.t)));if(i>=0){const tail=r.words.slice(i+1);const start=tail.findIndex(w=>/^[:;]\p{L}/u.test(w.t));const selected=start>=0?tail.slice(start):tail.filter(w=>!/^[:;|]+$/.test(w.t));if(selected.length){const x=selected[0].x,y=Math.min(...selected.map(w=>w.y)),right=Math.max(...selected.map(w=>w.x+w.w)),bottom=Math.max(...selected.map(w=>w.y+w.h));out.service={x,y,w:right-x,h:bottom-y};}}}
+ return out;
+}
+export function agreedOCR(a,b,field){const x=parseSelectedValue(a,field),y=parseSelectedValue(b,field);return x&&y&&norm(x)===norm(y)?x:'';}
