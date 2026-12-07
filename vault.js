@@ -9,7 +9,7 @@ export async function unsealWithKey(pack,key){validatePack(pack);const salt=un64
 let db;
 async function open(){if(db)return db;db=await new Promise((res,rej)=>{const r=indexedDB.open('aneslog-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('vault');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});return db}
 export async function load(){const d=await open();return new Promise((res,rej)=>{const r=d.transaction('vault').objectStore('vault').get('main');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
-export async function store(p,clearBio=false){const d=await open();return new Promise((res,rej)=>{const t=d.transaction('vault','readwrite');t.objectStore('vault').put(p,'main');if(clearBio)t.objectStore('vault').delete('biometric-v1');t.oncomplete=res;t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})}
+export async function store(p,clearBio=false){const d=await open();return new Promise((res,rej)=>{const t=d.transaction('vault','readwrite');t.objectStore('vault').put(p,'main');if(clearBio){t.objectStore('vault').delete('biometric-v1');t.objectStore('vault').delete('device-unlock-v1');}t.oncomplete=res;t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})}
 
 export async function unseal(pack,pass){
  validatePack(pack);
@@ -26,3 +26,8 @@ export async function wrapArchiveKey(pack,password,secret,credential,prfSalt){
 }
 export async function openBio(pack,r,secret){if(r?.version!==1||r.archiveSalt!==pack?.salt)throw Error('Geçiş anahtarı bu arşive ait değil.');const k=await bioKey(secret,r);const raw=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(r.iv),additionalData:aadBio(r)},k,un64(r.wrapped)));try{const archiveKey=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);return await unsealWithKey(pack,archiveKey)}finally{raw.fill(0)}}
 export const bioBytes=un64;
+
+// Opt-in device key. Non-extractable but usable by scripts on this origin. Never exported in a backup.
+export async function loadDeviceKey(){const d=await open();return new Promise((res,rej)=>{const r=d.transaction('vault').objectStore('vault').get('device-unlock-v1');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+export async function storeDeviceKey(record){const d=await open();return new Promise((res,rej)=>{const t=d.transaction('vault','readwrite'),o=t.objectStore('vault');if(record)o.put(record,'device-unlock-v1');else o.delete('device-unlock-v1');t.oncomplete=res;t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})}
+export async function openDeviceKey(pack,record){if(record?.version!==1||record.archiveSalt!==pack?.salt||record.key?.extractable!==false||record.key?.algorithm?.name!=='AES-GCM')throw Error('Cihaz anahtarı geçersiz.');return unsealWithKey(pack,record.key)}
