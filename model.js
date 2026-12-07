@@ -290,17 +290,26 @@ export function csvEscape(value){let s=String(value??'');if(/^[\s\uFEFF]*[=+@\-�
 
 // Batch entry accepts only candidate names, never retains source text or numeric identifiers.
 export const batchOperations=['MR çekimi','Endoskopi','Kolonoskopi','Yanık pansumanı','EKT','BT çekimi','Bronkoskopi'];
+// A batch list can be pasted straight from iOS Live Text. No numeric IDs are returned.
 export function parseBatchNames(raw){
- const names=[];let skipped=0;
- const valid=s=>s.length<=100&&/^[\p{L}\p{M}][\p{L}\p{M} .’'\-]*$/u.test(s)&&s.split(/\s+/).length>=2&&!/\b(?:hasta|adi|soyadi|ad|soyad|doktor|hekim|servis|klinik|tarih|barkod|liste|listesi|islem|kimlik|yas|sira|protokol|numara|toplam|randevu|sayfa|cinsiyet|endoskopi|kolonoskopi|mr|ekt|yanik|sedasyon|genel|anestezi|adiyla)\b/.test(norm(s));
- for(let line of String(raw??'').slice(0,80000).normalize('NFC').split(/\r?\n/)){
-  line=line.trim();if(!line)continue;
-  line=line.replace(/^(?:[•*–-]\s*|\d{1,3}[.)\-:]\s*|\d{1,3}\s+)(?=\p{L})/u,'').replace(/^(?:hasta(?:\s+ad[ıi]\s+soyad[ıi])?|ad\s+soyad)\s*[:：]\s*/iu,'');
-  let candidates=line.split(/\t+| {2,}|[;|]/).map(x=>x.trim().replace(/\s+/g,' ')).filter(valid);
-  if(!candidates.length){const stripped=line.replace(/^\d{4,11}\s+|\s+\d{4,11}$/g,'').trim().replace(/\s+/g,' ');if(valid(stripped))candidates=[stripped];}
-  if(candidates.length===1&&names.length<300)names.push(candidates[0]);else skipped++;
+ const names=[],seen=new Set();let skipped=0,duplicates=0,ignored=0,overflow=0;
+ const source=String(raw??'');const truncated=source.length>80000;
+ const valid=s=>s.length<=100&&/^[\p{L}\p{M}][\p{L}\p{M} .’'\-]*$/u.test(s)&&s.split(/\s+/).length>=2&&s.split(/\s+/).some(w=>w.replace(/[^\p{L}]/gu,'').length>=3)&&! /\b(?:hasta|adi|soyadi|ad|soyad|doktor|hekim|servis|klinik|tarih|barkod|liste|listesi|islem|kimlik|yas|sira|protokol|numara|toplam|randevu|sayfa|cinsiyet|endoskopi|kolonoskopi|mr|ekt|yanik|sedasyon|genel|anestezi|adiyla|saat|durum)\b/.test(norm(s));
+ const time=/\b(?:[01]?\d|2[0-3])[:.]\d{2}(?::\d{2})?\b/g;
+ for(let line of source.slice(0,80000).normalize('NFC').split(/\r\n|[\n\r\u2028\u2029]/)){
+  line=line.replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,'').trim();if(!line)continue;
+  line=line.replace(/^(?:[•*–-]\s*|\d{1,3}[.)\-:]\s*)(?=\p{L})/u,'').replace(/^(?:hasta(?:\s+ad[ıi]\s+soyad[ıi])?|ad\s+soyad)\s*[:：]\s*/iu,'');
+  // Preserve columns until after numbers and clock times have been removed.
+  const cols=line.split(/\t+| {2,}|[;|]/).map(x=>x.replace(time,' ').replace(/\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g,' ').replace(/\b\d+\b/g,' ').trim().replace(/^[\s,:;–—-]+|[\s,:;–—-]+$/g,'').replace(/\s+/g,' ')).filter(Boolean);
+  if(!cols.length||cols.every(x=>! /\p{L}/u.test(x))){ignored++;continue;}
+  let candidates=cols.filter(valid);
+  if(!candidates.length&&!/[\t;|]/.test(line)&&cols.every(x=>/^[\p{L}\p{M}.’'\-]+$/u.test(x))&&valid(cols.join(' ')))candidates=[cols.join(' ')];
+  if(candidates.length!==1){skipped++;continue;}
+  const name=candidates[0],k=name.toLocaleUpperCase('tr').replace(/İ/g,'I').normalize('NFC');
+  if(seen.has(k)){duplicates++;continue;}seen.add(k);
+  if(names.length>=300){overflow++;continue;}names.push(name);
  }
- return {names,skipped};
+ return {names,skipped,duplicates,ignored,overflow,truncated};
 }
 export function makeBatchCases(names,operation,date,methods,procedures,hospital=''){
  if(!Array.isArray(names)||!names.length||names.length>300||!operation.trim()||operation.length>100||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||!methods.length||methods.some(x=>!techniques.includes(x)))throw Error('Toplu vaka bilgileri geçersiz.');
