@@ -39,8 +39,24 @@ export function parseLabel(text,identity=false){
 }
 // Live Text can flatten all labelled fields into one line. Reintroduce only explicit label boundaries.
 export function parseLiveLabel(text,identity=false){
- const raw=String(text??'').slice(0,24000).normalize('NFC').replace(/[^\S\r\n]+(?=(?:hasta(?:[ \t]+(?:ad[ıiİI](?:[ \t]+soyad[ıiİI])?|ad[ \t]+soyad))?|ad[ \t]+soyad|serv[ıiİI]s(?:[ \t]+ad[ıiİI])?|[iİIı][şs]lem[ \t]+(?:no(?:su)?|numaras[ıiİI])|ya[şs]|doktor|hekim|yat[ıiİI][şs]|oda(?:[ \t]*\/[ \t]*yatak)?|t\.?[ \t]*c\.?[ \t]*(?:kimlik[ \t]*)?(?:no(?:su)?|numaras[ıiİI])?|d\.?[ \t]*tarih[ıiİI]|do[ğg]um[ \t]+tarih[ıiİI])[ \t]*[:：=])/giu,'\n');
- return parseLabel(raw,identity);
+ const source=String(text??'').slice(0,24000).normalize('NFC').replace(/\r\n?/g,'\n').replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g,'').replace(/^[ \t]*[:：=][ \t]*/gm,'');
+ // Normal reading order, including separate label/value lines and explicit inline boundaries.
+ const raw=source.replace(/[^\S\r\n]+(?=(?:hasta(?:[ \t]+(?:ad[ıiİI](?:[ \t]+soyad[ıiİI])?|ad[ \t]+soyad))?|ad[ \t]+soyad|serv[ıiİI]s(?:[ \t]+ad[ıiİI])?|[iİIı][şs]lem[ \t]*(?:no(?:su)?|numaras[ıiİI])|ya[şs]|doktor|hekim|yat[ıiİI][şs]|oda(?:[ \t]*\/[ \t]*yatak)?|t\.?[ \t]*c\.?[ \t]*(?:kimlik[ \t]*)?(?:no(?:su)?|numaras[ıiİI])?|d\.?[ \t]*tarih[ıiİI]|do[ğg]um[ \t]+tarih[ıiİI])[ \t]*[:：=])/giu,'\n').replace(/(İşlem|Islem|Işlem|işlem)[ \t]*\n[ \t]*(No|NO|no|Numarası)\b/g,'$1 $2');
+ const primary=parseLabel(raw,identity);
+ const fields=['patientCode','name','age','service'];
+ // For a column-wise Live Text selection, map only a complete run of explicit labels to an equally long run of values. Never search for a free-floating ID.
+ const labelKind=line=>{const k=norm(line).replace(/[.:：=]/g,'').replace(/\s+/g,' ').trim();if(/^(hasta(?: adi(?: soyadi)?| ad soyad)?|ad soyad|adi soyadi)$/.test(k))return 'name';if(/^servis(?: adi)?$/.test(k))return 'service';if(/^islem ?(?:no(?:su)?|numarasi)$/.test(k))return 'patientCode';if(/^yas$/.test(k))return 'age';if(/^(doktor|hekim|yatis|oda\s*\/\s*yatak|oda|yatak|t ?c ?(?:kimlik ?)?(?:no(?:su)?|numarasi)?|kimlik no|d ?tarihi|dogum tarihi)$/.test(k))return 'ignore';return '';};
+ const lines=source.split('\n').map(x=>x.trim()).filter(Boolean), candidates=[];
+ for(let i=0;i<lines.length;){let j=i;while(j<lines.length&&labelKind(lines[j]))j++;const n=j-i;if(n>=2){let end=j;while(end<lines.length&&!labelKind(lines[end])&& !/^(?:hasta|servis|doktor|hekim|islem ?no|yas|yatis|oda|t\.?\s*c\.?|d\.?\s*tarihi|dogum tarihi)\s*[:：=]/.test(norm(lines[end])))end++;if(end-j===n){const obj={};for(let k=0;k<n;k++){const f=labelKind(lines[i+k]),v=lines[j+k].replace(/^[:：=]+\s*/,'');if(f==='ignore'||(f==='name'&&!identity))continue;const val=parseSelectedValue(v,f);if(val)obj[f]=val;}candidates.push(obj);}i=Math.max(j,end);}else i=Math.max(i+1,j);}
+ for(const f of fields){if(primary[f])continue;const vals=candidates.map(x=>x[f]).filter(Boolean);if(vals.length&&new Set(vals.map(norm)).size===1)primary[f]=vals[0];}
+ // Accept explicit numeric labels without a colon, even if iOS put them on a single line. Reject ambiguous values and 11-digit identity numbers.
+ if(!primary.patientCode){const matches=[...norm(source).matchAll(/(?:^|[\s;])islem\s*(?:no(?:su)?|numarasi)\s*[:：=]?\s*(\d{8})(?!\d)(?=$|[\s;,.])/g)].map(m=>m[1]);if(matches.length&&new Set(matches).size===1)primary.patientCode=matches[0];}
+ if(!primary.age){const matches=[...norm(source).matchAll(/(?:^|[\s;])yas\s*[:：=]?\s*(\d{1,3})(?!\d)(?:[ \t]*(gun|ay|yil))?(?=$|[\s;,.])/g)].filter(m=>Number(m[1])<=(m[2]&&m[2]!=='yil'?999:125));if(matches.length&&new Set(matches.map(m=>m[1]+'|'+(m[2]||'yil'))).size===1){primary.age=matches[0][1];primary.ageUnit=matches[0][2]==='gun'?'gün':matches[0][2]==='ay'?'ay':'yıl';}}
+ // Some Live Text selections flatten the label without punctuation; use explicit neighboring labels only.
+ const bounded=(re,field)=>{const vals=[...source.matchAll(re)].map(m=>parseSelectedValue(m[1],field)).filter(Boolean);return vals.length&&new Set(vals.map(norm)).size===1?vals[0]:'';};
+ if(identity&&!primary.name)primary.name=bounded(/(?:^|[\s;])(?:hasta(?:[ \t]+ad[ıiİI](?:[ \t]+soyad[ıiİI])?)?|ad[ \t]+soyad)\s*[:：=]?\s*([\p{L} .’'\-]{2,100}?)\s+(?=serv[ıiİI]s\b|doktor\b|hekim\b|[iİIı][şs]lem\s*no\b)/giu,'name');
+ if(!primary.service)primary.service=bounded(/(?:^|[\s;])serv[ıiİI]s(?:[ \t]+ad[ıiİI])?\s*[:：=]?\s*([^\n;]{2,150}?)\s+(?=doktor\b|hekim\b|[iİIı][şs]lem\s*no\b)/giu,'service');
+ primary.branch=primary.service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim();return primary;
 }
 // Explicit pasted values take priority; missing fields never erase reviewed values.
 export function mergeLiveLabel(current,incoming,identity=false){
