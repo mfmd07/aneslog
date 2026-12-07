@@ -37,6 +37,22 @@ export function parseLabel(text,identity=false){
  const service=pick('service'), [age='',ageUnit='yıl']=pick('age').split('|');
  return {patientCode:pick('patientCode'),age,ageUnit,branch:service.replace(/\s*serv[İIıi]s[İIıi].*$/i,'').trim(),service,name:pick('name')};
 }
+// Live Text can flatten all labelled fields into one line. Reintroduce only explicit label boundaries.
+export function parseLiveLabel(text,identity=false){
+ const raw=String(text??'').slice(0,24000).normalize('NFC').replace(/[^\S\r\n]+(?=(?:hasta(?:[ \t]+(?:ad[ıiİI](?:[ \t]+soyad[ıiİI])?|ad[ \t]+soyad))?|ad[ \t]+soyad|serv[ıiİI]s(?:[ \t]+ad[ıiİI])?|[iİIı][şs]lem[ \t]+(?:no(?:su)?|numaras[ıiİI])|ya[şs]|doktor|hekim|yat[ıiİI][şs]|oda(?:[ \t]*\/[ \t]*yatak)?|t\.?[ \t]*c\.?[ \t]*(?:kimlik[ \t]*)?(?:no(?:su)?|numaras[ıiİI])?|d\.?[ \t]*tarih[ıiİI]|do[ğg]um[ \t]+tarih[ıiİI])[ \t]*[:：=])/giu,'\n');
+ return parseLabel(raw,identity);
+}
+// Explicit pasted values take priority; missing fields never erase reviewed values.
+export function mergeLiveLabel(current,incoming,identity=false){
+ const result={...current},changed=[],conflicts=[];for(const field of ['patientCode','name','age','service']){
+   if(field==='name'&&!identity){result.name='';continue;}
+   const value=incoming[field];if(!value)continue;
+   const different=String(current[field]??'').trim()!==String(value).trim()||(field==='age'&&current.ageUnit!==incoming.ageUnit);
+   if(different){changed.push(field);if(current[field])conflicts.push(field);}
+   result[field]=value;if(field==='age')result.ageUnit=incoming.ageUnit||'yıl';
+ }
+ return {result,changed,conflicts};
+}
 // A value-only crop is explicitly selected by the user. Never infer a number from the full label.
 export function parseSelectedValue(text,field){
  const v=String(text??'').normalize('NFC').trim().replace(/^[ :;|]+|[ :;|]+$/g,'').replace(/\s+/g,' ');
