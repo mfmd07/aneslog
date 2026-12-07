@@ -310,7 +310,7 @@ export const batchOperations=['MR çekimi','Endoskopi','Kolonoskopi','Yanık pan
 export function parseBatchNames(raw){
  const names=[],seen=new Set();let skipped=0,duplicates=0,ignored=0,overflow=0;
  const source=String(raw??'');const truncated=source.length>80000;
- const valid=s=>s.length<=100&&/^[\p{L}\p{M}][\p{L}\p{M} .’'\-]*$/u.test(s)&&s.split(/\s+/).length>=2&&s.split(/\s+/).some(w=>w.replace(/[^\p{L}]/gu,'').length>=3)&&! /\b(?:hasta|adi|soyadi|ad|soyad|doktor|hekim|servis|klinik|tarih|barkod|liste|listesi|islem|kimlik|yas|sira|protokol|numara|toplam|randevu|sayfa|cinsiyet|endoskopi|kolonoskopi|mr|ekt|yanik|sedasyon|genel|anestezi|adiyla|saat|durum)\b/.test(norm(s));
+ const valid=s=>s.length<=100&&/^[\p{L}\p{M}][\p{L}\p{M} .’'\-]*$/u.test(s)&&s.split(/\s+/).length>=2&&s.split(/\s+/).every(w=>w.replace(/[^\p{L}]/gu,'').length>=2&&!/^(\p{L})\1+$/iu.test(w.replace(/[^\p{L}]/gu,'')))&&s.split(/\s+/).some(w=>w.replace(/[^\p{L}]/gu,'').length>=3)&&! /\b(?:poliklinik|hasta|adi|soyadi|ad|soyad|doktor|hekim|servis|klinik|tarih|barkod|liste|listesi|islem|kimlik|yas|sira|protokol|numara|toplam|randevu|sayfa|cinsiyet|endoskopi|kolonoskopi|mr|ekt|yanik|sedasyon|genel|anestezi|adiyla|saat|durum)\b/.test(norm(s));
  const time=/\b(?:[01]?\d|2[0-3])[:.]\d{2}(?::\d{2})?\b/g;
  for(let line of source.slice(0,80000).normalize('NFC').split(/\r\n|[\n\r\u2028\u2029]/)){
   line=line.replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,'').trim();if(!line)continue;
